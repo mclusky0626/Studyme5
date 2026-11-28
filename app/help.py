@@ -40,7 +40,8 @@ def build_help(topic: str, bot_name: str) -> discord.Embed:
             "`/memory recall 질문` 기억에서 찾아보기\n"
             "`/memory me` 나에 대해 기억하는 것 보기\n"
             "`/memory save` 지금까지 대화 바로 저장\n"
-            "`/memory status` 저장 대기 상황"), inline=False)
+            "`/memory status` 저장 대기 상황\n"
+            "`/quota` 오늘 남은 대화·작업 횟수"), inline=False)
         return e
     if topic == "tools":
         e = discord.Embed(title="🛠️ 할 수 있는 일", color=COLOR,
@@ -70,7 +71,8 @@ def build_help(topic: str, bot_name: str) -> discord.Embed:
             "\"매일 아침 8시에 서울 날씨랑 뉴스 3개 요약해줘\"\n"
             "\"매주 금요일 18시에 주말 영화 추천해줘\"\n"
             "→ 그 시각마다 작업을 실행해 결과를 올려요. 확인·취소는 `/task list` · `/task cancel`"), inline=False)
-        e.set_footer(text="작업은 1인당 동시 2개 · 하루 10회 · 예약 5개까지 (서버 설정에 따라 다를 수 있음)")
+        e.set_footer(text="일반 유저는 하루 대화 20번 · 작업 1번(예약 포함)까지예요. 남은 횟수는 /quota "
+                              "(봇 주인이 등록한 유저는 무제한 · 설정에 따라 다를 수 있음)")
         return e
     if topic == "privacy":
         return discord.Embed(title="🔒 내 정보 · 프라이버시", color=COLOR, description=(
@@ -83,6 +85,7 @@ def build_help(topic: str, bot_name: str) -> discord.Embed:
         return discord.Embed(title="🛡️ 관리자", color=COLOR, description=(
             "• `/usage` — Gemini API 사용량·추정 비용 (서버 관리 권한 필요)\n"
             "• `/model show · list · set · reset` — 채팅 모델 보기·바꾸기 (재시작 없이 적용)\n"
+            "• `/vip add · remove · list` — 무제한 유저 관리 (봇 주인 전용). 일반 유저는 하루 대화·작업 수 제한\n"
             "• **관리 웹** (봇을 운영하는 PC에서 실행) — 기억 그래프 보기, 사실 수정·만료·삭제, 작업 관리, 페르소나 변경, 사용량\n"
             "• 자세한 운영 방법은 GitHub 의 `docs/GUIDE.md` 를 참고하세요."))
     # start (기본)

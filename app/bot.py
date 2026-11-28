@@ -22,12 +22,14 @@ from .memory import (
     MemoryContext,
     MemoryService,
     group_id_for,
+    is_memory_question,
     legacy_dm_group_id,
     user_extraction_hint,
     user_group_id,
 )
 from .modelswitch import RECOMMENDED, ModelSwitcher, ModelSwitchError
 from .persona import PersonaStore
+from .quota import QuotaStore
 from .tasks import Messenger, TaskManager, TaskStore, describe_schedule
 from .tools import ToolError
 from .tools.reminders import ReminderStore
@@ -81,9 +83,11 @@ class MemoryBot(discord.Client):
         self.persona = PersonaStore(settings, redis)
         self.models = ModelSwitcher(self.chat, redis)  # /model 로 실행 중 전환
         self.reminders = ReminderStore(redis)
+        # 사용 한도: 일반 유저 하루 대화·작업 수 제한, 봇 주인·등록 유저는 무제한
+        self.quota = QuotaStore(settings, redis, owner_check=lambda uid: self.is_owner(discord.Object(id=uid)))
         self.tasks = TaskManager(settings, TaskStore(redis),
                                  Messenger(send=self._task_send, edit=self._task_edit),
-                                 agent_runner=self._run_task_agent)
+                                 agent_runner=self._run_task_agent, unlimited=self.quota.is_unlimited)
         self.batcher = EpisodeBatcher(settings, self.memory.save_episode,
                                       on_event=self.memory.log_event)
         # 단기 기억: 채널별 최근 N개 (인메모리)
@@ -263,20 +267,36 @@ class MemoryBot(discord.Client):
             self._registered_spaces.add(gid)
             await self.memory.register_space(gid, name, kind)
 
-    async def _recall(self, gid: str, user: discord.abc.User, query: str) -> MemoryContext:
-        """서버 기억 + 말하는 사람의 개인 기억(+ 예전 DM 기억)을 함께 찾는다."""
+    async def _recall(self, gid: str, user: discord.abc.User, query: str, *,
+                      text: str | None = None) -> MemoryContext:
+        """서버 기억 + 말하는 사람의 개인 기억(+ 예전 DM 기억)을 함께 찾는다.
+
+        - 개인 기억 속 중심 인물 이름(예: 실명)이 디스코드 이름과 다르면 별명으로 붙여,
+          모델이 그 사실들을 '다른 사람 얘기'로 착각하지 않게 한다. 검색어에도 넣는다.
+        - "나에 대해 뭐 기억해?" 같은 질문이면 검색어와 무관하게 이 사람의 사실 전체를 더한다.
+        """
         ugid = user_group_id(user.id)
-        if gid == ugid:  # DM: 개인 기억이 곧 이 공간
+        is_dm = gid == ugid
+        if not is_dm and not self.s.user_memory:
+            return await self.memory.search(gid, query)
+        names = {user_label(user), user.name, getattr(user, "display_name", None)} - {None}
+        aliases = await self.memory.central_names(ugid, known=names)
+        if aliases:
+            query = f"{query} {' '.join(aliases)}"
+        if is_dm:  # DM: 개인 기억이 곧 이 공간
             main, legacy = await asyncio.gather(self.memory.search(ugid, query),
                                                 self.memory.search(legacy_dm_group_id(user.id), query))
-            main.facts += [f for f in legacy.facts if f not in main.facts]
-            main.entities += [e for e in legacy.entities if e not in main.entities]
-            return main
-        if not self.s.user_memory:
-            return await self.memory.search(gid, query)
-        server, personal = await asyncio.gather(self.memory.search(gid, query),
-                                                self.memory.search(ugid, query))
-        return server.merge_personal(personal)
+            ctx = MemoryContext()
+            ctx.merge_personal(main).merge_personal(legacy)
+        else:
+            server, personal = await asyncio.gather(self.memory.search(gid, query),
+                                                    self.memory.search(ugid, query))
+            ctx = server.merge_personal(personal)
+        ctx.aliases = aliases
+        if text and is_memory_question(text):
+            extra = await self.memory.profile_facts(ugid, [*names, *aliases])
+            ctx.personal_facts += [f for f in extra if f not in ctx.personal_facts and f not in ctx.facts]
+        return ctx
 
     def _is_direct(self, message: discord.Message) -> bool:
         if message.guild is None:
@@ -350,6 +370,23 @@ class MemoryBot(discord.Client):
             await message.reply(embed=build_help("start", bot_name), mention_author=False)
             return
 
+        # ---- 하루 대화 한도 (일반 유저). 넘으면 처음 한 번만 안내하고, 그 뒤로는 ⏳ 반응만 ----
+        allowed, used = await self.quota.take_chat(message.author.id)
+        if not allowed:
+            log.info("🚫 [%s] %s 대화 한도 초과 (%d/%d)", gid, speaker, used, self.s.chat_daily_limit)
+            try:
+                if used == self.s.chat_daily_limit + 1:
+                    await message.reply(f"오늘은 대화 한도({self.s.chat_daily_limit}번)를 다 썼어요 🙏 "
+                                        "자정에 초기화되니 내일 다시 불러 주세요! (`/quota` 로 확인)",
+                                        mention_author=False)
+                else:
+                    await message.add_reaction("⏳")
+            except discord.HTTPException:
+                pass
+            if self.s.capture_all_messages:
+                self.batcher.add(speaker=speaker, text=text, at=message.created_at, direct=False, **server_buf)
+            return
+
         reply_text: str | None = None
         sent_msg: discord.Message | None = None
         tool_ctx = None
@@ -357,7 +394,7 @@ class MemoryBot(discord.Client):
         log.info("💬 [%s] %s: %s", gid, speaker, text[:80].replace("\n", " "))
         try:
             async with message.channel.typing():
-                memory_ctx = await self._recall(gid, message.author, f"{speaker} {text}")
+                memory_ctx = await self._recall(gid, message.author, f"{speaker} {text}", text=text)
                 tool_ctx = self.chat.tool_context(
                     memory=self.memory, reminders=self.reminders, tasks=self.tasks, group_id=gid,
                     channel_id=message.channel.id, user_id=message.author.id, message_id=message.id,
@@ -449,7 +486,10 @@ class MemoryBot(discord.Client):
             for name, items in (("서버 기억", ctx.facts), ("인물/대상", ctx.entities),
                                 ("내 개인 기억", ctx.personal_facts), ("개인 기억 요약", ctx.personal_entities)):
                 if items:
-                    embed.add_field(name=name, value="\n".join(f"• {x}" for x in items)[:1024], inline=False)
+                    value = "\n".join(f"• {x}" for x in items)
+                    if len(value) > 1024:  # 줄 중간에서 잘리지 않게
+                        value = value[:1024].rsplit("\n", 1)[0]
+                    embed.add_field(name=name, value=value, inline=False)
             return embed
 
         @group.command(name="recall", description="이 서버(또는 DM)와 내 개인 기억에서 검색합니다")
@@ -457,7 +497,7 @@ class MemoryBot(discord.Client):
         async def recall(inter: discord.Interaction, query: str) -> None:
             await inter.response.defer(ephemeral=True, thinking=True)
             gid, *_ = self._space(inter)
-            ctx = await self._recall(gid, inter.user, query)
+            ctx = await self._recall(gid, inter.user, query, text=query)
             if ctx.is_empty():
                 await inter.followup.send("관련된 기억을 찾지 못했어요.", ephemeral=True)
                 return
@@ -467,11 +507,17 @@ class MemoryBot(discord.Client):
         async def me(inter: discord.Interaction) -> None:
             await inter.response.defer(ephemeral=True, thinking=True)
             name = user_label(inter.user)
-            ctx = await self.memory.search(user_group_id(inter.user.id), f"{name} 취향 계획 경험 관계")
+            ugid = user_group_id(inter.user.id)
+            names = {name, inter.user.name, inter.user.display_name}
+            aliases = await self.memory.central_names(ugid, known=names)
+            ctx = await self.memory.search(ugid, f"{name} {' '.join(aliases)} 취향 계획 경험 관계")
+            profile = await self.memory.profile_facts(ugid, [*names, *aliases])
+            ctx.facts = list(dict.fromkeys(profile + ctx.facts))[:25]
             if ctx.is_empty():
                 await inter.followup.send("아직 개인 기억이 없어요. 대화를 나누면 쌓여요!", ephemeral=True)
                 return
-            await inter.followup.send(embed=facts_embed(f"👤 {name}에 대한 기억", MemoryContext(
+            title = f"👤 {name}" + (f" ({', '.join(aliases)})" if aliases else "") + "에 대한 기억"
+            await inter.followup.send(embed=facts_embed(title, MemoryContext(
                 personal_facts=ctx.facts, personal_entities=ctx.entities)), ephemeral=True)
 
         @group.command(name="forget_me", description="내 개인 기억을 전부 삭제합니다 (서버 기억은 유지)")
@@ -645,6 +691,72 @@ class MemoryBot(discord.Client):
             await inter.response.send_message("↩️ 기본 모델로 되돌렸어요.\n" + describe(cur), ephemeral=True)
 
         self.tree.add_command(model_group)
+
+        # -------------------------------------------------------------- /quota, /vip (사용 한도)
+        @app_commands.command(name="quota", description="오늘 남은 대화·작업 횟수 (나에게만 보임)")
+        async def quota_cmd(inter: discord.Interaction) -> None:
+            uid = inter.user.id
+            if await self.quota.is_unlimited(uid):
+                await inter.response.send_message("⭐ 무제한 유저예요. 대화·작업 횟수 제한이 없어요.", ephemeral=True)
+                return
+            chat_used = min(await self.quota.chat_used(uid), self.s.chat_daily_limit)
+            task_used = await self.tasks.store.daily_count(uid)
+            chat = f"{chat_used}/{self.s.chat_daily_limit}번" if self.s.chat_daily_limit > 0 else "무제한"
+            task = f"{task_used}/{self.s.task_daily_limit}번" if self.s.task_daily_limit > 0 else "무제한"
+            await inter.response.send_message(
+                f"**오늘 사용량** (자정에 초기화)\n• 💬 대화: {chat}\n• 📋 작업(백그라운드·예약): {task}",
+                ephemeral=True)
+
+        self.tree.add_command(quota_cmd)
+
+        vip_group = app_commands.Group(name="vip", description="무제한 유저 관리 (봇 주인 전용)",
+                                       default_permissions=discord.Permissions(administrator=True))
+
+        async def owner_only(inter: discord.Interaction) -> bool:
+            if await self.is_owner(inter.user):
+                return True
+            await inter.response.send_message("봇 주인만 쓸 수 있어요.", ephemeral=True)
+            return False
+
+        @vip_group.command(name="add", description="무제한 유저로 등록 (대화·작업 한도 없음)")
+        @app_commands.describe(user="등록할 사람")
+        async def vip_add(inter: discord.Interaction, user: discord.User) -> None:
+            if not await owner_only(inter):
+                return
+            if user.bot:
+                await inter.response.send_message("봇은 등록할 수 없어요.", ephemeral=True)
+                return
+            await self.quota.add_vip(user.id, name=user_label(user), added_by=user_label(inter.user))
+            await inter.response.send_message(f"⭐ {user.mention} 을(를) 무제한 유저로 등록했어요.", ephemeral=True)
+
+        @vip_group.command(name="remove", description="무제한 유저 해제")
+        @app_commands.describe(user="해제할 사람")
+        async def vip_remove(inter: discord.Interaction, user: discord.User) -> None:
+            if not await owner_only(inter):
+                return
+            if user.id in self.s.vip_user_ids:
+                await inter.response.send_message("이 사람은 .env 의 VIP_USER_IDS 로 지정돼 있어요. 거기서 빼야 해요.",
+                                                  ephemeral=True)
+                return
+            ok = await self.quota.remove_vip(user.id)
+            await inter.response.send_message(f"해제했어요: {user.mention}" if ok else "등록된 유저가 아니에요.",
+                                              ephemeral=True)
+
+        @vip_group.command(name="list", description="무제한 유저 목록")
+        async def vip_list(inter: discord.Interaction) -> None:
+            if not await owner_only(inter):
+                return
+            vips = await self.quota.vips()
+            if not vips:
+                await inter.response.send_message("등록된 무제한 유저가 없어요. (봇 주인은 항상 무제한)", ephemeral=True)
+                return
+            lines = [f"• <@{uid}> {v.get('name') or ''}" + (" `.env`" if v.get("source") == "env" else "")
+                     for uid, v in vips.items()]
+            await inter.response.send_message(
+                f"**⭐ 무제한 유저 {len(vips)}명** (봇 주인은 항상 무제한)\n" + "\n".join(lines)[:1800],
+                ephemeral=True)
+
+        self.tree.add_command(vip_group)
 
         # -------------------------------------------------------------- /usage
         @app_commands.command(name="usage", description="Gemini API 사용량과 추정 비용 (서버 관리자/봇 주인)")

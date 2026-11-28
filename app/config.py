@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -148,6 +149,10 @@ class Settings:
     task_daily_limit: int
     task_max_scheduled: int
 
+    # --- 사용 한도 (일반 유저) / 무제한 유저 ---
+    chat_daily_limit: int       # 일반 유저 하루 대화 수 (0 = 무제한)
+    vip_user_ids: frozenset[int]  # .env 로 지정하는 무제한 유저 (봇 주인은 항상 무제한)
+
     # --- 사용량 / 추정 비용 (USD) ---
     price_input_per_m: float
     price_output_per_m: float
@@ -236,8 +241,10 @@ class Settings:
             task_max_seconds=_int("TASK_MAX_SECONDS", 600),
             task_max_tokens=_int("TASK_MAX_TOKENS", 150_000),
             task_max_concurrent=_int("TASK_MAX_CONCURRENT", 1),
-            task_daily_limit=_int("TASK_DAILY_LIMIT", 10),
+            task_daily_limit=_int("TASK_DAILY_LIMIT", 1),
             task_max_scheduled=_int("TASK_MAX_SCHEDULED", 5),
+            chat_daily_limit=_int("CHAT_DAILY_LIMIT", 20),
+            vip_user_ids=frozenset(int(x) for x in re.split(r"[,\s]+", _env("VIP_USER_IDS") or "") if x.isdigit()),
             price_input_per_m=_float("PRICE_INPUT_PER_M", 0.30),
             price_output_per_m=_float("PRICE_OUTPUT_PER_M", 2.50),
             price_cached_per_m=_float("PRICE_CACHED_PER_M", 0.03),

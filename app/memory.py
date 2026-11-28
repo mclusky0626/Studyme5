@@ -130,6 +130,8 @@ class MemoryContext:
     entities: list[str] = field(default_factory=list)
     personal_facts: list[str] = field(default_factory=list)      # 말하는 사람의 개인 기억
     personal_entities: list[str] = field(default_factory=list)
+    # 개인 기억 속에서 말하는 사람을 부르는 다른 이름 (예: 디스코드 이름은 fasdads_, 기억 속 이름은 배건우)
+    aliases: list[str] = field(default_factory=list)
 
     def is_empty(self) -> bool:
         return not (self.facts or self.entities or self.personal_facts or self.personal_entities)
@@ -140,7 +142,33 @@ class MemoryContext:
         self.personal_facts += [f for f in other.facts if f not in seen and f not in self.personal_facts]
         seen_e = set(self.entities)
         self.personal_entities += [e for e in other.entities if e not in seen_e and e not in self.personal_entities]
+        self.aliases += [a for a in other.aliases if a not in self.aliases]
         return self
+
+
+# "나에 대해 뭐 기억해?", "또 다른 기억 없어?", "나 누군지 알아?" 처럼 기억 자체를 묻는 말
+MEMORY_QUESTION_RE = re.compile(
+    r"(기억|나에\s*대해|나에\s*관해|내\s*정보|나\s*누군|내가\s*누군|날\s*알|나를\s*알|"
+    r"(뭘|뭐|무엇을|어디까지)\s*알|아는\s*거|remember)", re.I)
+
+
+def is_memory_question(text: str) -> bool:
+    return bool(MEMORY_QUESTION_RE.search(text or ""))
+
+
+def _fact_line(fact: str, valid_at: Any = None, invalid_at: Any = None, expired_at: Any = None) -> str:
+    fact = (fact or "").strip()
+    since = _fmt_date(valid_at)
+    until = _fmt_date(invalid_at) or _fmt_date(expired_at)
+    if until:
+        return fact + f" (과거 사실, {since or '?'} ~ {until})"
+    if since:
+        return fact + f" (since {since})"
+    return fact
+
+
+def _cell(v: Any) -> Any:
+    return v.decode("utf-8", "replace") if isinstance(v, bytes) else v
 
 
 def _fmt_date(value: Any) -> str | None:
@@ -162,6 +190,7 @@ class MemoryService:
         self._graphs: dict[str, Graphiti] = {}
         self._graph_lock = asyncio.Lock()
         self._existing_graphs: set[str] = set()
+        self._alias_cache: dict[str, tuple[float, list[str]]] = {}
 
         # 관리 웹은 키 없이도 조회는 가능하도록 placeholder 로 생성 (검색/수정 호출 시에만 실패)
         genai_client = genai.Client(api_key=settings.gemini_api_key or "missing-api-key")
@@ -376,16 +405,9 @@ class MemoryService:
             return ctx
 
         for edge in results.edges[: self.s.memory_search_limit]:
-            fact = (edge.fact or "").strip()
-            if not fact:
+            if not (edge.fact or "").strip():
                 continue
-            since = _fmt_date(edge.valid_at)
-            until = _fmt_date(edge.invalid_at) or _fmt_date(edge.expired_at)
-            if until:
-                fact += f" (과거 사실, {since or '?'} ~ {until})"
-            elif since:
-                fact += f" (since {since})"
-            ctx.facts.append(fact)
+            ctx.facts.append(_fact_line(edge.fact, edge.valid_at, edge.invalid_at, edge.expired_at))
         for node in results.nodes[: self.s.memory_node_limit]:
             summary = (node.summary or "").strip()
             if summary:
@@ -393,6 +415,56 @@ class MemoryService:
         log.debug("[%s] 기억 검색 %.0fms — 사실 %d, 엔티티 %d", group_id,
                   (time.perf_counter() - started) * 1000, len(ctx.facts), len(ctx.entities))
         return ctx
+
+    async def _ro(self, group_id: str, query: str, params: dict | None = None) -> list[list[Any]]:
+        graph = self._base_driver.client.select_graph(group_id)  # type: ignore[union-attr]
+        result = await graph.ro_query(query, params or {})
+        return [[_cell(v) for v in row] for row in result.result_set]
+
+    async def central_names(self, group_id: str, *, known: set[str] | None = None,
+                            ttl: float = 600.0) -> list[str]:
+        """개인 기억 공간의 '중심 인물' 이름 (관계가 가장 많이 걸린 엔티티).
+        유저 공간은 그 사람과의 대화만 모이므로, 중심 인물은 대개 그 사람 본인이다.
+        디스코드 이름과 다르면(예: 실명) 별명으로 알려 줘야 모델이 '다른 사람 얘기'로 착각하지 않는다.
+        DB 조회만 하고 모델 호출은 없다 (토큰 0). known 에 이미 있는 이름은 뺀다."""
+        if not self.available or group_id not in self._existing_graphs:
+            return []
+        now = time.monotonic()
+        hit = self._alias_cache.get(group_id)
+        if hit is None or now - hit[0] > ttl:
+            try:
+                rows = await self._ro(group_id, """
+                    MATCH (n:Entity)-[r:RELATES_TO]-(:Entity)
+                    WHERE r.invalid_at IS NULL AND r.expired_at IS NULL
+                    RETURN n.name, count(r) AS c ORDER BY c DESC LIMIT 3
+                """)
+            except Exception as exc:  # noqa: BLE001
+                log.debug("[%s] 중심 인물 조회 실패: %s", group_id, exc)
+                rows = []
+            total = sum(int(c) for _, c in rows) or 1
+            # 확실히 중심인 경우만: 관계 3개 이상이고, 상위 3개 중 절반 이상을 차지
+            names = [str(n) for n, c in rows[:1] if n and int(c) >= 3 and int(c) * 2 >= total]
+            hit = (now, names)
+            self._alias_cache[group_id] = hit
+        low = {k.lower() for k in (known or set()) if k}
+        return [n for n in hit[1] if n.lower() not in low]
+
+    async def profile_facts(self, group_id: str, names: list[str], limit: int = 25) -> list[str]:
+        """이 사람(names 중 하나)에 대한 지금 유효한 사실 전체를 최신순으로. 검색어와 무관하게 가져온다."""
+        names = [n for n in dict.fromkeys(names) if n]
+        if not names or not self.available or group_id not in self._existing_graphs:
+            return []
+        try:
+            rows = await self._ro(group_id, """
+                MATCH (a:Entity)-[r:RELATES_TO]->(b:Entity)
+                WHERE (a.name IN $names OR b.name IN $names)
+                  AND r.invalid_at IS NULL AND r.expired_at IS NULL
+                RETURN r.fact, r.valid_at ORDER BY r.created_at DESC LIMIT $limit
+            """, {"names": names, "limit": int(limit)})
+        except Exception as exc:  # noqa: BLE001
+            log.debug("[%s] 프로필 사실 조회 실패: %s", group_id, exc)
+            return []
+        return list(dict.fromkeys(_fact_line(f, v) for f, v in rows if f))  # 같은 문장의 중복 관계 제거
 
     # ------------------------------------------------------------------ write
     async def save_episode(self, ep: Episode):
@@ -409,6 +481,7 @@ class MemoryService:
             custom_extraction_instructions=ep.extraction_hint or EXTRACTION_HINT,
         )
         self._existing_graphs.add(ep.group_id)
+        self._alias_cache.pop(ep.group_id, None)
         return result
 
     # ------------------------------------------------------------------ metadata (관리 웹용)

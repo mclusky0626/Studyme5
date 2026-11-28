@@ -152,8 +152,10 @@ class Messenger:
 
 class TaskManager:
     def __init__(self, settings: Settings, store: TaskStore, messenger: Messenger,
-                 agent_runner: Callable[[dict], Awaitable[Any]]) -> None:
+                 agent_runner: Callable[[dict], Awaitable[Any]],
+                 unlimited: Callable[[int], Awaitable[bool]] | None = None) -> None:
         self.s = settings
+        self._unlimited = unlimited                # user_id -> 무제한 유저인지 (하루 한도 면제)
         self.store = store
         self.messenger = messenger
         self._agent_runner = agent_runner          # task -> AgentResult
@@ -169,8 +171,18 @@ class TaskManager:
         active = [t for t in tasks if t["user_id"] == user_id and t["status"] in ACTIVE]
         if len(active) >= MAX_PER_USER_ACTIVE:
             raise ToolError(f"진행 중인 작업이 이미 {len(active)}개 있습니다. 끝난 뒤에 다시 맡겨 주세요.")
-        if await self.store.daily_count(user_id) >= self.s.task_daily_limit:
-            raise ToolError(f"오늘 작업 한도({self.s.task_daily_limit}회)를 다 썼습니다. 내일 다시 맡겨 주세요.")
+        await self._check_daily(user_id)
+
+    async def is_unlimited(self, user_id: int) -> bool:
+        return self._unlimited is not None and await self._unlimited(user_id)
+
+    async def _check_daily(self, user_id: int) -> None:
+        limit = self.s.task_daily_limit
+        if limit <= 0 or await self.is_unlimited(user_id):
+            return
+        if await self.store.daily_count(user_id) >= limit:
+            raise ToolError(f"오늘 작업 한도({limit}회)를 다 썼어요. 내일 다시 맡겨 주세요. "
+                            "(무제한은 봇 주인이 등록한 유저만 가능)")
 
     def _base(self, *, goal: str, user_id: int, user_name: str, channel_id: int, group_id: str,
               is_dm: bool, origin_message_id: int | None) -> dict:
@@ -195,14 +207,21 @@ class TaskManager:
             raise ToolError("예약 작업 기능이 꺼져 있습니다 (TASKS_ENABLED=false)")
         mine = [t for t in await self.store.all()
                 if t["user_id"] == kw["user_id"] and t["status"] == "scheduled"]
-        if len(mine) >= self.s.task_max_scheduled:
-            raise ToolError(f"예약 작업은 한 사람당 {self.s.task_max_scheduled}개까지입니다")
+        unlimited = await self.is_unlimited(kw["user_id"])
+        # 일반 유저: 예약도 하루 작업 한도에 포함, 동시에 걸어 둘 수 있는 예약도 그 한도만큼
+        cap = self.s.task_max_scheduled
+        if not unlimited and self.s.task_daily_limit > 0:
+            cap = min(cap, self.s.task_daily_limit)
+        if len(mine) >= cap:
+            raise ToolError(f"예약 작업은 한 사람당 {cap}개까지예요")
+        await self._check_daily(kw["user_id"])
         nr = next_run(schedule)
         if nr is None:
             raise ToolError("이미 지난 시각입니다")
         task = self._base(**kw) | {"kind": "scheduled", "status": "scheduled", "schedule": schedule,
                                     "next_run": nr}
         await self.store.save(task)
+        await self.store.incr_daily(task["user_id"])
         log.info("🗓️ 예약 작업 #%s (%s): %s", task["id"], describe_schedule(schedule), task["goal"][:80])
         return task
 
