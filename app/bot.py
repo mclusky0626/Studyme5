@@ -86,7 +86,7 @@ class MemoryBot(discord.Client):
         self.models = ModelSwitcher(self.chat, redis)  # /model 로 실행 중 전환
         self.reminders = ReminderStore(redis)
         # 사용 한도: 일반 유저 하루 대화·작업 수 제한, 봇 주인·등록 유저는 무제한
-        self.quota = QuotaStore(settings, redis, owner_check=lambda uid: self.is_owner(discord.Object(id=uid)))
+        self.quota = QuotaStore(settings, redis, owner_check=self.is_admin)
         self.tasks = TaskManager(settings, TaskStore(redis),
                                  Messenger(send=self._task_send, edit=self._task_edit),
                                  agent_runner=self._run_task_agent, unlimited=self.quota.is_unlimited,
@@ -288,6 +288,12 @@ class MemoryBot(discord.Client):
         log.info("🧠 %s 결과를 기억에 저장 예약 (%s)", label, ", ".join(g for g, _ in targets))
 
     # ------------------------------------------------------------------ helpers
+    async def is_admin(self, user_id: int) -> bool:
+        """봇 관리 계정: 봇 주인(개발자 포털의 앱 소유자) 또는 .env 의 BOT_ADMIN_IDS."""
+        if user_id in self.s.bot_admin_ids:
+            return True
+        return await self.is_owner(discord.Object(id=user_id))
+
     def _space(self, message_or_inter) -> tuple[str, str, str, str]:
         """(group_id, 공간 이름, 종류, 출처 설명)"""
         guild = message_or_inter.guild
@@ -658,7 +664,7 @@ class MemoryBot(discord.Client):
                                          default_permissions=discord.Permissions(manage_guild=True))
 
         async def owner_or_manager(inter: discord.Interaction) -> bool:
-            if inter.guild is None and not await self.is_owner(inter.user):
+            if inter.guild is None and not await self.is_admin(inter.user.id):
                 await inter.response.send_message("DM 에서는 봇 주인만 쓸 수 있어요.", ephemeral=True)
                 return False
             return True
@@ -746,13 +752,13 @@ class MemoryBot(discord.Client):
 
         self.tree.add_command(quota_cmd)
 
-        vip_group = app_commands.Group(name="vip", description="무제한 유저 관리 (봇 주인 전용)",
-                                       default_permissions=discord.Permissions(administrator=True))
+        # 서버 권한과 무관하게 봇 관리 계정이면 어디서든 쓸 수 있도록 default_permissions 는 두지 않는다
+        vip_group = app_commands.Group(name="vip", description="무제한 유저 관리 (봇 관리 계정 전용)")
 
         async def owner_only(inter: discord.Interaction) -> bool:
-            if await self.is_owner(inter.user):
+            if await self.is_admin(inter.user.id):
                 return True
-            await inter.response.send_message("봇 주인만 쓸 수 있어요.", ephemeral=True)
+            await inter.response.send_message("봇 관리 계정만 쓸 수 있어요.", ephemeral=True)
             return False
 
         @vip_group.command(name="add", description="무제한 유저로 등록 (대화·작업 한도 없음)")
@@ -806,7 +812,7 @@ class MemoryBot(discord.Client):
         ])
         @app_commands.default_permissions(manage_guild=True)
         async def usage_cmd(inter: discord.Interaction, period: app_commands.Choice[str] | None = None) -> None:
-            if inter.guild is None and not await self.is_owner(inter.user):
+            if inter.guild is None and not await self.is_admin(inter.user.id):
                 await inter.response.send_message("DM 에서는 봇 주인만 볼 수 있어요.", ephemeral=True)
                 return
             await inter.response.defer(ephemeral=True, thinking=True)

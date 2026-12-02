@@ -64,6 +64,11 @@ def _bool(name: str, default: bool) -> bool:
     return value.lower() in {"1", "true", "yes", "y", "on"}
 
 
+def _ids(name: str) -> frozenset[int]:
+    """쉼표·공백으로 구분한 디스코드 ID 목록."""
+    return frozenset(int(x) for x in re.split(r"[,\s]+", _env(name) or "") if x.isdigit())
+
+
 def _user_mode() -> str:
     """USER_MEMORY_MODE=full|lite|off. 예전 설정 USER_MEMORY=false 는 off 로 취급."""
     mode = (_env("USER_MEMORY_MODE") or "").lower()
@@ -154,6 +159,7 @@ class Settings:
     # --- 사용 한도 (일반 유저) / 무제한 유저 ---
     chat_daily_limit: int       # 일반 유저 하루 대화 수 (0 = 무제한)
     vip_user_ids: frozenset[int]  # .env 로 지정하는 무제한 유저 (봇 주인은 항상 무제한)
+    bot_admin_ids: frozenset[int]  # 봇 관리 계정: /vip 관리 · DM 에서 /model·/usage · 무제한
 
     # --- 사용량 / 추정 비용 (USD) ---
     price_input_per_m: float
@@ -248,7 +254,8 @@ class Settings:
             task_memory=_bool("TASK_MEMORY", True),
             task_memory_chars=_int("TASK_MEMORY_CHARS", 3000),
             chat_daily_limit=_int("CHAT_DAILY_LIMIT", 20),
-            vip_user_ids=frozenset(int(x) for x in re.split(r"[,\s]+", _env("VIP_USER_IDS") or "") if x.isdigit()),
+            vip_user_ids=_ids("VIP_USER_IDS"),
+            bot_admin_ids=_ids("BOT_ADMIN_IDS"),
             price_input_per_m=_float("PRICE_INPUT_PER_M", 0.30),
             price_output_per_m=_float("PRICE_OUTPUT_PER_M", 2.50),
             price_cached_per_m=_float("PRICE_CACHED_PER_M", 0.03),
