@@ -148,6 +148,8 @@ class Settings:
     task_max_concurrent: int
     task_daily_limit: int
     task_max_scheduled: int
+    task_memory: bool           # 작업 결과를 단기·장기 기억에 남길지
+    task_memory_chars: int      # 장기 기억에 넣을 결과 길이 (추출 토큰 절약)
 
     # --- 사용 한도 (일반 유저) / 무제한 유저 ---
     chat_daily_limit: int       # 일반 유저 하루 대화 수 (0 = 무제한)
@@ -243,6 +245,8 @@ class Settings:
             task_max_concurrent=_int("TASK_MAX_CONCURRENT", 1),
             task_daily_limit=_int("TASK_DAILY_LIMIT", 1),
             task_max_scheduled=_int("TASK_MAX_SCHEDULED", 5),
+            task_memory=_bool("TASK_MEMORY", True),
+            task_memory_chars=_int("TASK_MEMORY_CHARS", 3000),
             chat_daily_limit=_int("CHAT_DAILY_LIMIT", 20),
             vip_user_ids=frozenset(int(x) for x in re.split(r"[,\s]+", _env("VIP_USER_IDS") or "") if x.isdigit()),
             price_input_per_m=_float("PRICE_INPUT_PER_M", 0.30),

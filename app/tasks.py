@@ -153,9 +153,11 @@ class Messenger:
 class TaskManager:
     def __init__(self, settings: Settings, store: TaskStore, messenger: Messenger,
                  agent_runner: Callable[[dict], Awaitable[Any]],
-                 unlimited: Callable[[int], Awaitable[bool]] | None = None) -> None:
+                 unlimited: Callable[[int], Awaitable[bool]] | None = None,
+                 on_result: Callable[[dict, str], Awaitable[None]] | None = None) -> None:
         self.s = settings
         self._unlimited = unlimited                # user_id -> 무제한 유저인지 (하루 한도 면제)
+        self._on_result = on_result                # (task, 결과 글) -> 기억에 남기기
         self.store = store
         self.messenger = messenger
         self._agent_runner = agent_runner          # task -> AgentResult
@@ -314,6 +316,11 @@ class TaskManager:
                               f"{result.seconds:.0f}초{limit_note}")
         header = f"<@{task['user_id']}> 📄 **{label}** 결과 — {task['goal'][:80]}\n\n"
         await self._safe_send(task, header + result.text, mention=True)
+        if self._on_result is not None and result.text.strip():
+            try:
+                await self._on_result(task, result.text)
+            except Exception as exc:  # noqa: BLE001 - 기억 저장 실패가 작업 완료를 막지 않게
+                log.warning("%s 결과 기억 저장 실패: %s", label, exc)
         await self.store.prune()
 
     async def _safe_send(self, task: dict, text: str, *, mention: bool = False) -> int | None:

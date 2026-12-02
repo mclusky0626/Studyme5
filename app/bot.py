@@ -6,24 +6,26 @@ import asyncio
 import logging
 import re
 from collections import defaultdict, deque
-from datetime import datetime
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import discord
 from discord import app_commands
 
 from .agent import AgentLimits, run_agent
-from .batcher import EpisodeBatcher
+from .batcher import EpisodeBatcher, clean_text
 from .chat import ChatResponder, ShortLine, is_unfulfilled_promise
 from .config import Settings
 from .gemini_resilience import RateLimiter
 from .help import TOPICS, build_help, is_help_request
 from .memory import (
+    Episode,
     MemoryContext,
     MemoryService,
     group_id_for,
     is_memory_question,
     legacy_dm_group_id,
+    task_extraction_hint,
     user_extraction_hint,
     user_group_id,
 )
@@ -87,7 +89,8 @@ class MemoryBot(discord.Client):
         self.quota = QuotaStore(settings, redis, owner_check=lambda uid: self.is_owner(discord.Object(id=uid)))
         self.tasks = TaskManager(settings, TaskStore(redis),
                                  Messenger(send=self._task_send, edit=self._task_edit),
-                                 agent_runner=self._run_task_agent, unlimited=self.quota.is_unlimited)
+                                 agent_runner=self._run_task_agent, unlimited=self.quota.is_unlimited,
+                                 on_result=self._remember_task_result)
         self.batcher = EpisodeBatcher(settings, self.memory.save_episode,
                                       on_event=self.memory.log_event)
         # 단기 기억: 채널별 최근 N개 (인메모리)
@@ -249,6 +252,40 @@ class MemoryBot(discord.Client):
         return await run_agent(self.chat, task["goal"], ctx=ctx, limits=self.tasks.agent_limits(),
                                bot_name=bot_name, persona=persona, model=self.s.task_model,
                                on_progress=progress, is_cancelled=is_cancelled)
+
+    async def _remember_task_result(self, task: dict, text: str) -> None:
+        """작업 결과를 기억에 남긴다 — 예전엔 디스코드에 올리기만 해서 봇이 나중에 기억하지 못했다.
+        1) 단기 기억: 그 채널 최근 대화에 결과를 넣어 바로 이어지는 질문("아까 그거 중에…")에 답할 수 있게
+        2) 장기 기억: 요청 + 결과를 에피소드 하나로 서버 기억과 요청한 사람의 개인 기억에 저장"""
+        if not self.s.task_memory:
+            return
+        bot_name, _ = await self.persona.get()
+        label = f"작업 #{task['id']}"
+        self.short_term[task["channel_id"]].append(ShortLine(
+            speaker=bot_name, is_bot=True,
+            text=f"[{label} 결과 — {task['goal'][:100]}]\n{text[:1500]}" + ("…" if len(text) > 1500 else "")))
+        # DB 가 꺼져 있어도 batcher 가 파일에 보관했다가 재연결 시 저장한다
+        uname = task.get("user_name") or str(task["user_id"])
+        limit = max(500, self.s.task_memory_chars)
+        result = clean_text(text)
+        result = result[:limit] + ("…(이하 생략)" if len(result) > limit else "")
+        kind = "예약 작업" if task.get("kind") == "scheduled" else "백그라운드 작업"
+        body = f"{uname}: ({kind} 요청) {task['goal']}\n{bot_name}: ({label} 결과) {result}"
+        now = datetime.now(timezone.utc)
+        ugid = user_group_id(task["user_id"])
+        gid = task.get("group_id") or ugid
+        targets = [(gid, gid == ugid)]
+        if gid != ugid and self.s.user_memory:
+            targets.append((ugid, True))
+        for group, personal in targets:
+            if personal:  # 서버 공간은 작업을 맡긴 시점에 이미 등록돼 있다 (이름을 덮어쓰지 않게)
+                await self._ensure_space(group, f"👤 {uname}", "user")
+            self.batcher.submit(Episode(
+                group_id=group, name=f"{label} 결과 · {now:%Y-%m-%d %H:%M} UTC", body=body,
+                source_description=f"{uname}이(가) 맡긴 {kind} 결과",
+                reference_time=now, message_count=2,
+                extraction_hint=task_extraction_hint(uname, personal)))
+        log.info("🧠 %s 결과를 기억에 저장 예약 (%s)", label, ", ".join(g for g, _ in targets))
 
     # ------------------------------------------------------------------ helpers
     def _space(self, message_or_inter) -> tuple[str, str, str, str]:

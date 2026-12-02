@@ -178,6 +178,15 @@ class EpisodeBatcher:
         self._spawn(episode)
         return episode
 
+    def submit(self, episode: Episode) -> bool:
+        """버퍼를 거치지 않고 완성된 에피소드를 바로 저장 예약 (작업 결과 등). 재시도·실패 보관은 동일."""
+        if self._closing:
+            self._dead_letter(episode, "shutdown")
+            return False
+        log.info("[%s] 에피소드 직접 저장 예약: %s (%d자)", episode.group_id, episode.name, len(episode.body))
+        self._spawn(episode)
+        return True
+
     def _spawn(self, episode: Episode) -> None:
         task = asyncio.get_running_loop().create_task(self._save_with_retry(episode))
         self._tasks.add(task)

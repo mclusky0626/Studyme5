@@ -101,6 +101,19 @@ def user_extraction_hint(name: str) -> str:
     )
 
 
+def task_extraction_hint(name: str, personal: bool) -> str:
+    """작업 결과 에피소드: '누가 무엇을 조사시켰는지' + 결과의 핵심 사실을 남긴다."""
+    center = (f"'{name}' 개인의 기억 공간에 저장된다. '{name}'을(를) 중심 엔티티로 두고, " if personal
+              else "서버 기억 공간에 저장된다. ")
+    return (
+        f"이 에피소드는 사용자 '{name}'이(가) AI 봇에게 맡긴 조사 작업(백그라운드·예약 작업)과 그 결과 보고서이며, {center}"
+        f"1) '{name}'이(가) 무엇을 조사해 달라고 요청했는지 (예: '{name}은(는) 2026년 개봉 애니 영화 조사를 맡겼다'), "
+        "2) 결과 보고서에 나온 핵심 정보(이름·날짜·수치·결론)를 대상들 사이의 관계로 추출하라. "
+        "'봇이 조사했다' 형태가 아니라 대상 사이의 사실로 쓰고, 세부 목록은 중요한 것 위주로 골라라. "
+        "이름과 사실은 보고서 언어(주로 한국어) 그대로 유지하라."
+    )
+
+
 @dataclass
 class Episode:
     group_id: str
