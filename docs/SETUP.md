@@ -118,10 +118,12 @@ python main.py admin    # 관리 웹 → http://localhost:8000 (FalkorDB 필요)
 
 | 명령 | 하는 일 |
 |---|---|
-| `/model show` | 지금 쓰는 제공자·모델 (기억·검색 제공자도 표시) |
+| `/model show` | 지금 쓰는 채팅·작업 모델 (기억·검색 제공자도 표시) |
 | `/model list [provider]` | 바꿀 수 있는 모델 목록 (API 에서 조회) |
-| `/model set model:<이름> [provider]` | 바꾸기 — 먼저 짧은 시험 호출을 해서 이름 오타·권한 문제면 거절하고 그대로 둠 |
-| `/model reset` | `.env` 기본 모델로 되돌리기 |
+| `/model set model:<이름> [provider] [target]` | 바꾸기 — 먼저 짧은 시험 호출을 해서 이름 오타·권한 문제면 거절하고 그대로 둠. `target` 비우면 채팅, **작업**을 고르면 백그라운드·예약 작업 모델만 바뀜 |
+| `/model reset [target]` | 채팅: `.env` 기본 모델로 · 작업: 다시 채팅 모델을 따르게 |
+
+**작업 모델 따로 쓰기** — 작업은 여러 번 검색·정리하는 긴 일이라, 채팅은 싼 모델(flash-lite)로 두고 작업만 더 똑똑한 모델로 돌릴 수 있습니다: `/model set model:gemini-3.5-flash target:작업`. 제공자도 따로 고를 수 있습니다 (예: 채팅 gemini, 작업 openai). 따로 정하지 않으면 작업은 채팅 모델을 따르고, 채팅이 `.env` 기본 Gemini 모델이면 `.env` 의 `TASK_MODEL` 을 씁니다.
 
 `/model set` 에서 모델 이름을 치기 시작하면 **자동완성 목록**이 뜹니다 (추천 모델이 위에, 채팅에 안 맞는 에이전트·이미지 모델은 제외).
 

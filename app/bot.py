@@ -249,8 +249,9 @@ class MemoryBot(discord.Client):
         ctx = self.chat.tool_context(memory=self.memory, group_id=task.get("group_id") or None,
                                      channel_id=task["channel_id"], user_id=task["user_id"],
                                      user_name=task.get("user_name"), is_dm=task.get("is_dm", False))
+        provider, model = self.models.task_model()  # /model set target:작업 으로 따로 정할 수 있음
         return await run_agent(self.chat, task["goal"], ctx=ctx, limits=self.tasks.agent_limits(),
-                               bot_name=bot_name, persona=persona, model=self.s.task_model,
+                               bot_name=bot_name, persona=persona, model=model, provider=provider,
                                on_progress=progress, is_cancelled=is_cancelled)
 
     async def _remember_task_result(self, task: dict, text: str) -> None:
@@ -669,9 +670,14 @@ class MemoryBot(discord.Client):
                 return False
             return True
 
+        TARGET_CHOICES = [app_commands.Choice(name="채팅 (답변·후속 처리)", value="chat"),
+                          app_commands.Choice(name="작업 (백그라운드·예약)", value="task")]
+
         def describe(cur: dict) -> str:
             note = "" if not cur["overridden"] else f"\n기본값: `{cur['default_provider']}` / `{cur['default_model']}`"
+            task_note = " (따로 지정)" if cur["task_overridden"] else " (채팅 모델을 따름)"
             return (f"**채팅 모델** `{cur['provider']}` / `{cur['model']}`{note}\n"
+                    f"**작업 모델** `{cur['task_provider']}` / `{cur['task_model']}`{task_note}\n"
                     f"기억(추출·임베딩): `{self.s.memory_provider}` · 검색: `{self.s.search_provider}` "
                     f"(이 둘은 .env 에서만 변경)")
 
@@ -698,26 +704,34 @@ class MemoryBot(discord.Client):
                      for n in names[:40]]
             await inter.followup.send(f"**{prov} 모델** ({len(names)}개)\n" + "\n".join(lines)[:1900], ephemeral=True)
 
-        @model_group.command(name="set", description="채팅 모델 바꾸기 (재시작 없이 바로 적용, 시험 호출로 확인)")
-        @app_commands.describe(model="모델 이름 (예: gemini-3.5-flash, gpt-6-luna)", provider="제공자 (비우면 지금 제공자)")
-        @app_commands.choices(provider=[app_commands.Choice(name=p, value=p) for p in ("gemini", "openai")])
+        @model_group.command(name="set", description="채팅·작업 모델 바꾸기 (재시작 없이 바로 적용, 시험 호출로 확인)")
+        @app_commands.describe(model="모델 이름 (예: gemini-3.5-flash, gpt-6-luna)", provider="제공자 (비우면 지금 제공자)",
+                               target="바꿀 대상 (비우면 채팅)")
+        @app_commands.choices(provider=[app_commands.Choice(name=p, value=p) for p in ("gemini", "openai")],
+                              target=TARGET_CHOICES)
         async def model_set(inter: discord.Interaction, model: str,
-                            provider: app_commands.Choice[str] | None = None) -> None:
+                            provider: app_commands.Choice[str] | None = None,
+                            target: app_commands.Choice[str] | None = None) -> None:
             if not await owner_or_manager(inter):
                 return
             await inter.response.defer(ephemeral=True, thinking=True)
-            prov = provider.value if provider else self.chat.backend.provider
+            tgt = target.value if target else "chat"
+            prov = provider.value if provider else (self.models.task_model()[0] if tgt == "task"
+                                                    else self.chat.backend.provider)
             try:
-                cur = await self.models.set(prov, model)
+                cur = await self.models.set(prov, model, target=tgt)
             except ModelSwitchError as exc:
                 await inter.followup.send(f"⚠️ {exc}", ephemeral=True)
                 return
-            await inter.followup.send("✅ 바꿨어요. 다음 답변부터 적용돼요.\n" + describe(cur)
+            when = "다음 작업부터" if tgt == "task" else "다음 답변부터"
+            await inter.followup.send(f"✅ 바꿨어요. {when} 적용돼요.\n" + describe(cur)
                                       + "\n※ 단가가 다르면 `/usage` 추정 비용도 달라져요.", ephemeral=True)
 
         @model_set.autocomplete("model")
         async def model_autocomplete(inter: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
-            prov = getattr(inter.namespace, "provider", None) or self.chat.backend.provider
+            tgt = getattr(inter.namespace, "target", None)
+            prov = getattr(inter.namespace, "provider", None) or (
+                self.models.task_model()[0] if tgt == "task" else self.chat.backend.provider)
             names = await self.models.list_models(str(prov))
             cur = current.lower().strip()
             hits = [n for n in names if cur in n.lower()]
@@ -726,12 +740,16 @@ class MemoryBot(discord.Client):
             return [app_commands.Choice(name=(f"{n} · {RECOMMENDED[n]}" if n in RECOMMENDED else n)[:100], value=n)
                     for n in hits[:25]]
 
-        @model_group.command(name="reset", description=".env 의 기본 모델로 되돌리기")
-        async def model_reset(inter: discord.Interaction) -> None:
+        @model_group.command(name="reset", description="기본 모델로 되돌리기 (작업은 다시 채팅 모델을 따름)")
+        @app_commands.describe(target="되돌릴 대상 (비우면 채팅)")
+        @app_commands.choices(target=TARGET_CHOICES)
+        async def model_reset(inter: discord.Interaction, target: app_commands.Choice[str] | None = None) -> None:
             if not await owner_or_manager(inter):
                 return
-            cur = await self.models.reset()
-            await inter.response.send_message("↩️ 기본 모델로 되돌렸어요.\n" + describe(cur), ephemeral=True)
+            tgt = target.value if target else "chat"
+            cur = await self.models.reset(target=tgt)
+            what = "작업 모델을 기본값(채팅 모델을 따름)으로" if tgt == "task" else "채팅 모델을 기본값으로"
+            await inter.response.send_message(f"↩️ {what} 되돌렸어요.\n" + describe(cur), ephemeral=True)
 
         self.tree.add_command(model_group)
 

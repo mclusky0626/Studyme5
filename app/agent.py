@@ -123,6 +123,7 @@ async def run_agent(
     bot_name: str,
     persona: str,
     model: str,
+    provider: str | None = None,
     on_progress: ProgressCb | None = None,
     is_cancelled: CancelCb | None = None,
     mode: str = "report",
@@ -136,9 +137,13 @@ async def run_agent(
     # 제공자(CHAT_PROVIDER)에 맞는 어댑터. Gemini 는 작업용 모델·사고 수준을 따로 쓴다.
     # 지금 채팅에 쓰는 제공자·모델(/model 로 바뀌었을 수 있음)을 따른다.
     # 기본 Gemini 모델 그대로면 작업용 모델(TASK_MODEL)을 쓴다.
-    cur = chat.backend
-    use_model = model if (cur.provider == "gemini" and cur.model == chat.s.chat_model) else cur.model
-    be = make_backend(chat.s, chat.limiter, provider=cur.provider, model=use_model, thinking_level="low")
+    # provider 를 주면(작업 모델을 /model 로 따로 정한 경우 등) 그 제공자·모델을 그대로 쓴다.
+    if provider:
+        be = make_backend(chat.s, chat.limiter, provider=provider, model=model, thinking_level="low")
+    else:
+        cur = chat.backend
+        use_model = model if (cur.provider == "gemini" and cur.model == chat.s.chat_model) else cur.model
+        be = make_backend(chat.s, chat.limiter, provider=cur.provider, model=use_model, thinking_level="low")
     conv = be.start(system, f"작업을 시작하라: {goal}")
     result = AgentResult(text="")
     category = "chat" if mode == "followup" else "task"
