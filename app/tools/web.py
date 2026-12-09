@@ -168,12 +168,14 @@ async def web_search(args, ctx: ToolContext):
     resp = await call_with_retry(_call, limiter=ctx.limiter, max_retries=2, what="web_search",
                                  base_delay=2.0, max_delay=10.0)
     await tracker.record_response("search", ctx.settings.chat_model, resp, grounded=1)
-    sources = []
+    # 출처는 제목과 URL 을 함께 준다 → 모델이 fetch_url 로 원문을 열어 더 파고들 수 있다
+    sources: list[dict[str, str]] = []
     try:
         meta = resp.candidates[0].grounding_metadata
-        for chunk in (meta.grounding_chunks or [])[:5]:
-            if chunk.web and chunk.web.title and chunk.web.title not in sources:
-                sources.append(chunk.web.title)
+        for chunk in (meta.grounding_chunks or [])[:8]:
+            web = chunk.web
+            if web and (web.title or web.uri) and all(s["title"] != web.title for s in sources):
+                sources.append({"title": web.title or "", "url": web.uri or ""})
     except (AttributeError, IndexError, TypeError):
         pass
     return {"query": query, "summary": (resp.text or "").strip() or "검색 결과 없음", "sources": sources}
@@ -308,11 +310,12 @@ async def _openai_search(ctx: ToolContext, query: str, guide: str, detailed: boo
     if usage is not None:
         await tracker.record("search", ctx.settings.openai_model, input=int(usage.input_tokens or 0),
                              output=int(usage.output_tokens or 0), grounded=1)
-    sources = []
+    sources: list[dict[str, str]] = []
     for item in getattr(resp, "output", []) or []:
         for part in getattr(item, "content", None) or []:
             for ann in getattr(part, "annotations", None) or []:
-                title = getattr(ann, "title", None) or getattr(ann, "url", None)
-                if title and title not in sources:
-                    sources.append(title)
-    return {"query": query, "summary": (resp.output_text or "").strip() or "검색 결과 없음", "sources": sources[:5]}
+                url = getattr(ann, "url", None) or ""
+                title = getattr(ann, "title", None) or url
+                if title and all(s["url"] != url for s in sources):
+                    sources.append({"title": title, "url": url})
+    return {"query": query, "summary": (resp.output_text or "").strip() or "검색 결과 없음", "sources": sources[:8]}

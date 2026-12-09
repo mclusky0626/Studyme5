@@ -85,7 +85,7 @@ class ToolError(Exception):
 
 
 def _load_modules() -> None:
-    from . import basic, memory_tool, reminders, tasks_tool, web  # noqa: F401
+    from . import basic, github, memory_tool, reminders, tasks_tool, web  # noqa: F401
 
 
 def enabled_names(settings: "Settings") -> set[str]:
