@@ -36,13 +36,20 @@ PROMISE_RE = re.compile(
     r"(곧|금방|바로|이따)\s*(보여|알려|정리|가져|찾아|전해|살펴))"
 )
 PROMISE_TAIL = 160  # 답변 끝부분만 본다 ("몇 가지 전해줄게.\n• …" 처럼 뒤에 내용이 있으면 약속이 아님)
+# "링크를 공유해 주면 확인해 줄게" 처럼 사용자의 행동을 조건으로 건 말은 약속이 아니다 (사용자 답을 기다려야 함)
+CONDITIONAL_RE = re.compile(r"(다면|으면|주면|있으면|줄래\s*\?|줄\s*수\s*있어\s*\?|있을까\s*\?)")
 
 
 def is_unfulfilled_promise(text: str, used_tools: list[str] | None = None) -> bool:
     """'살펴볼게' 처럼 할 일을 말만 하고 끝난 답변인지. 실제로 예약 도구를 썼으면 약속이 아니다."""
     if not text or any(n in DEFERRING_TOOLS for n in (used_tools or [])):
         return False
-    return bool(PROMISE_RE.search(text.strip()[-PROMISE_TAIL:]))
+    tail = text.strip()[-PROMISE_TAIL:]
+    if not PROMISE_RE.search(tail):
+        return False
+    # 마지막 두 문장 안에 조건·되묻기가 있으면 사용자 답을 기다리는 것
+    last = " ".join(re.split(r"(?<=[.!?~])\s+", tail)[-2:])
+    return not CONDITIONAL_RE.search(last)
 NUDGE = (
     "[시스템] 방금 답변은 '잠시만요/찾아볼게요/정리해서 보여드릴게요' 같은 약속으로 끝났다. "
     "너는 이 답변 이후에 메시지를 보낼 수 없다. 정보가 더 필요하면 지금 도구를 호출하고, "

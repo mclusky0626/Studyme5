@@ -504,7 +504,8 @@ class MemoryBot(discord.Client):
             log.warning("[%s] 후속 처리 실패: %s", gid, exc)
             return
         out = (result.text or "").strip()
-        if not out or out.upper().startswith("NOOP") or "작업을 끝냈지만" in out:
+        # 모델이 `NOOP`, **NOOP**, "…할 일 없음. NOOP" 처럼 꾸며 쓰기도 하므로 어디에 있든 걸러낸다
+        if not out or re.search(r"(?<![A-Za-z])NOOP(?![A-Za-z])", out, re.IGNORECASE) or "작업을 끝냈지만" in out:
             log.info("🔁 [%s] 후속 처리: 보낼 내용 없음", gid)
             return
         chunks = split_message(out)
