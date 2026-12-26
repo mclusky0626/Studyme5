@@ -135,9 +135,8 @@ async def run_agent(
         now=datetime.now(KST).strftime("%Y-%m-%d (%a) %H:%M KST"),
     )
     # 제공자(CHAT_PROVIDER)에 맞는 어댑터. Gemini 는 작업용 모델·사고 수준을 따로 쓴다.
-    # 지금 채팅에 쓰는 제공자·모델(/model 로 바뀌었을 수 있음)을 따른다.
-    # 기본 Gemini 모델 그대로면 작업용 모델(TASK_MODEL)을 쓴다.
-    # provider 를 주면(작업 모델을 /model 로 따로 정한 경우 등) 그 제공자·모델을 그대로 쓴다.
+    # provider 를 주면(유저가 /model 로 고른 모델 등) 그 제공자·모델을 그대로 쓴다.
+    # 없으면 기본 채팅 제공자를 따르고, 기본 Gemini 모델이면 인자로 받은 model 을 쓴다.
     if provider:
         be = make_backend(chat.s, chat.limiter, provider=provider, model=model, thinking_level="low")
     else:
