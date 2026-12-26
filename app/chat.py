@@ -18,7 +18,7 @@ from .config import Settings
 from .gemini_resilience import RateLimiter, call_with_retry
 from .memory import MemoryContext
 from .persona import DEFAULT_PERSONA
-from .backends import make_backend
+from .backends import Backend, make_backend
 from .tools import ToolContext, run_tool, schemas
 from .usage import tracker
 
@@ -181,11 +181,13 @@ class ChatResponder:
         memory: MemoryContext,
         persona: str | None = None,
         tool_ctx: ToolContext | None = None,
+        backend: Backend | None = None,
     ) -> str:
+        """backend: 말하는 유저가 /model 로 고른 모델. 없으면 기본 모델."""
         tools = schemas(tool_ctx) if tool_ctx is not None else []
         system_prompt = self.build_system_prompt(bot_name=bot_name, persona=persona, with_tools=bool(tools))
         user_text = self.build_user_content(history, current, memory=memory, place=place)
-        be = self.backend
+        be = backend or self.backend
         conv = be.start(system_prompt, user_text)
 
         async with self._sem:

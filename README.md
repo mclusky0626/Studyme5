@@ -62,7 +62,7 @@ flowchart LR
 - `@라스페치아 …` / 봇 메시지에 답장 / DM → 대화
 - `/memory recall <질문>` 기억 검색 · `/memory me` 나에 대한 기억 · `/memory forget_me` 내 개인 기억 삭제 · `/memory save` · `/memory status`
 - `/task start <할 일>` 백그라운드 작업 · `/task list` · `/task cancel <번호>` (말로 "~조사해서 알려줘", "매일 8시에 ~해줘" 해도 됨)
-- `/model show|list|set|reset` 채팅·작업 모델 보기·바꾸기 (작업 모델은 `target:작업` 으로 따로) — 재시작 없이 바로 적용, 시험 호출로 확인 (서버 관리자/봇 주인)
+- `/model show|list|set|reset` 내 채팅·작업 모델 보기·바꾸기 (작업 모델은 `target:작업` 으로 따로) — 바꾼 사람에게만 바로 적용, 시험 호출로 확인 (서버 관리자/봇 주인)
 - `/usage [기간]` Gemini API 사용량·추정 비용 (서버 관리자/봇 주인) — 관리 웹 **📊 사용량**에서도 확인
 
 ## 프로젝트 구조
@@ -72,7 +72,7 @@ app/
   bot.py            디스코드 봇 (메시지 처리, 슬래시 명령, 리마인더 발송)
   chat.py           답변 생성 + 함수 호출 루프
   backends.py       Gemini / OpenAI 어댑터 (함수 호출 형식 변환)
-  modelswitch.py    /model 실행 중 모델 전환
+  modelswitch.py    /model 유저별 모델 전환
   agent.py          백그라운드 조사 에이전트 (긴 루프 + 한도)
   tasks.py          백그라운드·예약 작업 관리 (대기열, 예약, 재시작 복구)
   usage.py          Gemini 사용량 기록·추정 비용
